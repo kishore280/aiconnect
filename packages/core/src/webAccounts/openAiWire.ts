@@ -13,6 +13,7 @@ import type {
   ToolDefinition, ToolMessage, Usage,
 } from '../types.ts';
 import { withUniqueCallIds } from '../callIds.ts';
+import { fileText } from '../chatContent.ts';
 import { parseToolArguments } from '../toolArguments.ts';
 import { toolResultText } from '../toolResults.ts';
 import { addReasoning } from './reasoningDetails.ts';
@@ -59,15 +60,22 @@ export interface Chunk {
   }[];
 }
 
-// Each part as OpenAI's chat completions write it. OpenRouter and the plan read a file part as OpenAI does.
+// Each part as OpenAI's chat completions write it. OpenRouter and the plan read a PDF as an OpenAI file part; a text
+// file (plain text, CSV, Markdown, JSON, or text extracted from a PDF by pdfPrep.ts) goes as a text part, since
+// OpenAI's file part takes PDFs and rejects text/* media types.
 function wirePart(part: ContentPart): Record<string, unknown> {
   switch (part.type) {
     case 'text':
       return { type: 'text', text: part.text };
     case 'image':
       return { type: 'image_url', image_url: { url: part.url } };
-    case 'file':
+    case 'file': {
+      const text = fileText(part);
+      if (text !== null) {
+        return { type: 'text', text: part.name ? `${part.name}\n\n${text}` : text };
+      }
       return { type: 'file', file: { filename: part.name, file_data: part.url } };
+    }
   }
 }
 
