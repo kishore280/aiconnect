@@ -117,8 +117,13 @@ export class TaskChannel {
     const abort = () => settle({ error: signal?.reason });
     signal?.addEventListener('abort', abort, { once: true });
     const streamEnd = () => {
-      if (this.pending.has(id)) {
-        onStreamEnd?.();
+      if (!this.pending.has(id)) {
+        return;
+      }
+      if (onStreamEnd) {
+        onStreamEnd();
+      } else {
+        settle({ error: new TypeError('The server closed the stream before answering') });
       }
     };
     this.transport.send(message, { requestSignal: signal, onRequestStreamEnd: streamEnd })

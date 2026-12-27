@@ -22,6 +22,9 @@ const MISSED_READS = 6;
 
 // Resolves after `ms`, or rejects as soon as `signal` aborts.
 export function pause(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) {
+    return Promise.reject(signal.reason);
+  }
   return new Promise((resolve, reject) => {
     const abort = () => {
       clearTimeout(timer);

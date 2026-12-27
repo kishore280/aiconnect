@@ -80,6 +80,7 @@ export class TaskSubscription {
 
   // Opens the subscription and gives how it ended. Aborting `signal` closes it and rejects with the signal's reason.
   async watch(signal: AbortSignal): Promise<Watched> {
+    signal.throwIfAborted();
     const closing = new AbortController();
     let stopped: () => void = () => {};
     const watched = new Promise<Watched>((resolve, reject) => {
@@ -128,14 +129,21 @@ export class TaskSubscription {
   }
 
   // The one `tasks/get` of an acknowledged subscription. A task the server no longer knows ends the wait, and a read
-  // that did not reach the server is left to the next subscription.
+  // that did not reach the server or stayed unanswered for 60 seconds is left to the next subscription.
   private async read(signal: AbortSignal): Promise<void> {
+    const silence = new AbortController();
+    const timer = setTimeout(() => silence.abort(), DEFAULT_REQUEST_TIMEOUT_MSEC);
     try {
-      this.received(readTask(await this.channel.request('tasks/get', { taskId: this.taskId }, { signal })));
+      const answer = await this.channel.request(
+        'tasks/get', { taskId: this.taskId }, { signal: eitherSignal(signal, silence.signal) },
+      );
+      this.received(readTask(answer));
     } catch (error) {
       if (!signal.aborted) {
-        this.settle(neverAnswered(error) ? 'unreached' : 'unknown');
+        this.settle(silence.signal.aborted || neverAnswered(error) ? 'unreached' : 'unknown');
       }
+    } finally {
+      clearTimeout(timer);
     }
   }
 
