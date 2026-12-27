@@ -489,3 +489,39 @@ test('a second chat whose 401 came from an earlier token reuses the renewed toke
   assert.equal(authHeaders.filter((header) => header === 'Bearer tpp-2').length, 2);
   assert.equal(store.read()?.account === 'tensorpass' && store.read()?.refreshToken, 'tpr-2');
 });
+
+test('a chat whose renewal before the call is refused signs the visitor out without sending the conversation',
+  async () => {
+    const { fetch, calls } = played((call) => (call.url.endsWith('/oauth/token')
+      ? Response.json({ error: 'invalid_grant' }, { status: 400 })
+      : Response.json({ error: { message: 'missing bearer' } }, { status: 401 })));
+    const store = new WebAccountStore(null);
+    const held = {
+      account: 'tensorpass' as const, accessToken: 'tpp-1', refreshToken: 'tpr-1', expiresAt: Date.now() + 10_000,
+    };
+    store.save(held);
+    const refused: WebCredential[] = [];
+    const session = tensorPassAccount({ ...PLAN, fetch }).session(store, (credential) => refused.push(credential));
+    await assert.rejects(
+      session.chat({ messages: [{ role: 'user', content: 'Private question' }] }),
+      { status: 401, code: 'account_signed_out' },
+    );
+    assert.deepEqual(calls.map((call) => new URL(call.url).pathname), ['/oauth/token']);
+    assert.deepEqual(refused, [held]);
+  });
+
+test('a plan read whose renewal before the call is refused does not send an unauthenticated plan request', async () => {
+  const { fetch, calls } = played((call) => (call.url.endsWith('/oauth/token')
+    ? Response.json({ error: 'invalid_grant' }, { status: 400 })
+    : Response.json({ error: 'unauthorized' }, { status: 401 })));
+  const store = new WebAccountStore(null);
+  const held = {
+    account: 'tensorpass' as const, accessToken: 'tpp-1', refreshToken: 'tpr-1', expiresAt: Date.now() + 10_000,
+  };
+  store.save(held);
+  const refused: WebCredential[] = [];
+  const access = tensorPassAccount({ ...PLAN, fetch }).plan!(store, (credential) => refused.push(credential));
+  await assert.rejects(access.subscription(), { status: 401, code: 'account_signed_out' });
+  assert.deepEqual(refused, [held]);
+  assert.deepEqual(calls.map((call) => new URL(call.url).pathname), ['/oauth/token']);
+});

@@ -158,14 +158,20 @@ function renewer(endpoint: TokenEndpoint, store: CredentialStore, onSignedOut: S
   });
 }
 
-// The stored token, renewed first when it is close to its end, and after a refusal.
+// The stored token, renewed first when it is close to its end, and after a refusal. When no credential is stored or
+// the renewal before the call fails and signs the visitor out, `current` stops the call so neither the conversation
+// nor a plan request leaves the page unauthenticated.
 function tokenReader(endpoint: TokenEndpoint, store: CredentialStore, onSignedOut: SignedOut) {
   const renew = renewer(endpoint, store, onSignedOut);
   return {
-    current: async (): Promise<TensorPassCredential | null> => {
+    current: async (): Promise<TensorPassCredential> => {
       const credential = heldIn(store);
-      return credential && credential.expiresAt - RENEW_BEFORE_MS <= Date.now()
-        ? renew(credential.accessToken) : credential;
+      const active = credential && credential.expiresAt - RENEW_BEFORE_MS <= Date.now()
+        ? await renew(credential.accessToken) : credential;
+      if (!active) {
+        throw new WalletRequestError(`${NAME}: the sign in ended`, 401, undefined, 'account_signed_out');
+      }
+      return active;
     },
     renewed: (refused: WebCredential | null) => renew(refused?.account === 'tensorpass' ? refused.accessToken : null),
   };
