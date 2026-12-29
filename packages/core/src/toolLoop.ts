@@ -33,7 +33,7 @@ import { withLastStepInstructions } from './lastStep.ts';
 import { answerCallArguments, isArgumentObject } from './toolArguments.ts';
 import { toolError } from './toolError.ts';
 import {
-  NOT_AN_OBJECT, interruptedResultOf, resumeWaiting, runAllowedCall, runToolCall, waitingCalls,
+  NOT_AN_OBJECT, detachTaskWait, interruptedResultOf, resumeWaiting, runAllowedCall, runToolCall, waitingCalls,
 } from './toolLoopCalls.ts';
 import type { ResumedWait } from './toolLoopCalls.ts';
 import { toolResultsForModel } from './toolResults.ts';
@@ -300,9 +300,9 @@ const actionOf = (call: ToolCall): string => JSON.stringify([call.name, call.arg
 ));
 
 // What the approval gate settles for a call: the message the model reads in place of its run, or the run, with the
-// approval token of a call the visitor's factor confirmed. The gate reads the conversation as the site gave it, the
-// calls of this answer included.
-type Approved = { refusal: ChatMessage } | { approvalToken?: string };
+// approval token of a call the visitor's factor confirmed. `turnedDown` marks a refusal where the visitor declined or
+// let the approval card expire, so only those cancel a resumed server task.
+type Approved = { refusal: ChatMessage; turnedDown?: true } | { approvalToken?: string };
 type ReadCall = ReturnType<typeof readChangesData>;
 
 async function approvalOf(
@@ -316,7 +316,7 @@ async function approvalOf(
   const action = actionOf(call);
   const earlier = run.turnedDown.get(action);
   if (earlier !== undefined) {
-    return { refusal: refusalMessage(call, earlier) };
+    return { refusal: refusalMessage(call, earlier), turnedDown: true };
   }
   const outcome = await gateToolCall({
     approval: options.approval, memory: approvalMemory, classifier: options.approval.classifier ?? options.session,
@@ -333,7 +333,7 @@ async function approvalOf(
   if (outcome.turnedDown) {
     run.turnedDown.set(action, outcome.refusal);
   }
-  return { refusal: refusalMessage(call, outcome.refusal) };
+  return { refusal: refusalMessage(call, outcome.refusal), ...(outcome.turnedDown ? { turnedDown: true } : {}) };
 }
 
 // The call as the gate, the hooks and the tool read it. With approval, the model's word on a tool labelled read only
@@ -347,8 +347,8 @@ function readCall(run: ConversationRun, asked: ToolCall, offered: ToolDefinition
 // that it did not run, passes no gate and reaches no hook. A call whose arguments are not an object passes no gate and
 // reaches no hook either. The calls of an answer an earlier run left without results,
 // which the source holds (`resumed`), pass the approval gate as any call does, and the source gives each one's result
-// without running the tool: a resumed call the visitor declines, or whose card expires, has its task cancelled and
-// reads the refusal.
+// without running the tool: a resumed call the visitor declines, or whose card expires, is cancelled on the server and
+// reads the refusal; every other refusal detaches the wait so the server task keeps running.
 async function answerToolCalls(run: ConversationRun, calls: ToolCall[], tools: OfferedTools,
   resumed?: ReadonlyMap<string, ResumedWait | null>): Promise<ChatMessage[]> {
   const { options } = run;
@@ -364,7 +364,11 @@ async function answerToolCalls(run: ConversationRun, calls: ToolCall[], tools: O
     const approved: Approved = refused ? { refusal: refused } : await approvalOf(run, read, tools, results);
     const held = repeated ? undefined : resumed?.get(call.id);
     if ('refusal' in approved) {
-      held?.decline.abort();
+      if (approved.turnedDown) {
+        held?.cancel();
+      } else {
+        held?.detach();
+      }
       results.push(approved.refusal);
       continue;
     }
@@ -426,9 +430,9 @@ async function answerWaitingCalls(run: ConversationRun,
       run.added.push(...await answerToolCalls(run, held, { source: tools, definitions }, resumed));
     }
   } catch (error) {
-    // The waits already started would otherwise go on after the turn has rejected. A reason that is no `AbortError`
-    // stops them and leaves their tasks on the server, for a later run to resume (types.ts).
-    failed.abort(new Error('the turn failed before this call had its result'));
+    // The waits already started would otherwise go on after the turn has rejected. Detaching stops them without
+    // cancelling their tasks on the server, for a later run to resume (types.ts).
+    detachTaskWait(failed, 'the turn failed before this call had its result');
     throw error;
   }
 }

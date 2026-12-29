@@ -33,11 +33,19 @@ interface CallRun {
   resumed?: Promise<string | ToolResultPart[]>;
 }
 
-// A call an earlier run left without a result, which the source holds: the wait for its result, and the controller
-// that stops that wait with the visitor's Stop, which cancels its task, should the visitor decline the call.
+// Stops a task wait with a non-`AbortError` reason so the source stops waiting locally and leaves the server task
+// running (see `stoppedByVisitor` in mcpTasks/taskShapes.ts).
+export function detachTaskWait(controller: AbortController, reason: string): void {
+  controller.abort(new Error(reason));
+}
+
+// A call an earlier run left without a result, which the source holds: the wait for its result, `cancel` to abort
+// with the visitor's Stop (cancelling the task on the server and removing its record), and `detach` to stop waiting
+// locally while leaving the task running on the server.
 export interface ResumedWait {
   waited: Promise<string | ToolResultPart[]>;
-  decline: AbortController;
+  cancel(): void;
+  detach(): void;
 }
 
 // Asks the source for each call an earlier run left without a result, once per id, since a later call with the same
@@ -51,13 +59,17 @@ export function resumeWaiting(tools: ToolSource, calls: ToolCall[], run: Convers
     if (waits.has(call.id)) {
       continue;
     }
-    const decline = new AbortController();
-    const signal = eitherSignal(eitherSignal(run.signal, decline.signal), failed);
+    const controller = new AbortController();
+    const signal = eitherSignal(eitherSignal(run.signal, controller.signal), failed);
     const { conversationId } = run.options;
     const waited = tools.resume?.(call.name, call.id, { signal, images, ...(conversationId && { conversationId }) })
       ?? null;
     waited?.catch(() => {});
-    waits.set(call.id, waited && { waited, decline });
+    waits.set(call.id, waited && {
+      waited,
+      cancel: () => controller.abort(),
+      detach: () => detachTaskWait(controller, 'the call was refused without cancelling its task'),
+    });
   }
   return waits;
 }
